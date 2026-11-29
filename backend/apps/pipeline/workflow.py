@@ -10,7 +10,7 @@ from apps.core.responses import fail, ok, paginate
 from apps.modules.models import BizRecord
 
 from .documents import MAX_CHARS, extract_upload
-from .keywords import save_business_keywords, suggest_business_keywords
+from .keywords import KeywordExtractionError, save_business_keywords, suggest_business_keywords
 from .measurement import hostname, is_owned, matched_questions
 from .studio import append_knowledge_sources
 from .studio_views import _body, _user_or_401
@@ -151,7 +151,10 @@ def knowledge_keywords(request, record_id):
     if not record:
         return fail('not_found', '知识库不存在。', status=404)
     if request.method == 'POST':
-        return ok(suggest_business_keywords(record))
+        try:
+            return ok(suggest_business_keywords(record))
+        except KeywordExtractionError as exc:
+            return fail(exc.code, str(exc), status=exc.status)
     body, error = _body(request)
     if error:
         return error

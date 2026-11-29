@@ -130,13 +130,13 @@
       panel.hidden = false;
       actions.hidden = true;
       candidates.replaceChildren();
-      status(form, '正在提取候选词…');
+      status(form, '正在调用 AI API 提取关键词…');
       heading.focus();
       try {
         const data = await request(selectedUrl, { method: 'POST', body: {} });
         if (version !== revision) return;
         if (!data.items.length) {
-          status(form, '没找到明确的业务词。先追加具体产品或服务，例如「主营业务：工业水泵、变频控制柜」，再提取一次。');
+          status(form, 'AI 没有找到足够明确的业务词。请补充产品名称、服务范围或客户使用场景，再提取一次。');
           return;
         }
         candidates.innerHTML = data.items.map((item, index) => {
@@ -152,7 +152,7 @@
             + '</span></p></div>';
         }).join('');
         actions.hidden = false;
-        status(form, '提取到 ' + data.items.length + ' 个候选词。');
+        status(form, 'AI API 提取了 ' + data.items.length + ' 个候选词。');
       } catch (error) {
         if (version === revision) status(form, error.message, true);
       }

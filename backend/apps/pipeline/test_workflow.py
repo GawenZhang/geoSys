@@ -1,5 +1,6 @@
 from io import BytesIO
 from unittest.mock import patch
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 from django.contrib.auth import get_user_model
@@ -73,7 +74,7 @@ class WorkflowTests(TestCase):
                 if expected == 400:
                     self.assertIn('文件超过 20 MB', response.json()['error']['message'])
 
-    @override_settings(AI_MODE='stub')
+    @override_settings(AI_MODE='proxy')
     def test_suggest_and_save_business_keywords_from_imported_knowledge(self):
         response = self.client.post('/api/pipeline/knowledge/', {
             'name': '工业水泵知识库',
@@ -84,10 +85,15 @@ class WorkflowTests(TestCase):
         record_id = response.json()['data']['id']
         CompanyKeyword.objects.create(owner=self.user, keyword='工业水泵')
         url = f'/api/pipeline/knowledge/{record_id}/keywords'
-        result = self.client.post(url)
+        with patch('apps.pipeline.keywords.complete_text', return_value=(
+            '{"keywords":[{"keyword":"工业水泵","evidence":"主营业务：工业水泵"},'
+            '{"keyword":"变频控制柜","evidence":"主营业务：工业水泵、变频控制柜"}]}'
+        )) as complete:
+            result = self.client.post(url)
         self.assertEqual(result.status_code, 200, result.content)
         data = result.json()['data']
-        self.assertEqual(data['method'], 'local')
+        self.assertEqual(data['method'], 'model')
+        self.assertIn('变频控制柜', complete.call_args.args[1])
         self.assertEqual([(item['keyword'], item['existing']) for item in data['items']],
                          [('工业水泵', True), ('变频控制柜', False)])
         self.assertIn('主营业务', data['items'][1]['evidence'])
@@ -104,26 +110,53 @@ class WorkflowTests(TestCase):
         self.assertIn(keyword.pk, [item['id'] for item in options])
 
     @override_settings(AI_MODE='proxy')
-    def test_model_only_suggests_terms_present_in_selected_library(self):
+    def test_model_can_rephrase_keywords_with_verified_evidence(self):
         knowledge = BizRecord.objects.create(owner=self.user, module='user_huaxiang', title='提取',
-                                             data={'product': '工业水泵', 'company_name': '青山设备'})
+                                             data={'product': '按仓位管理出入库、拣货和库存', 'company_name': '青山设备'})
         url = f'/api/pipeline/knowledge/{knowledge.pk}/keywords'
-        with patch('apps.pipeline.keywords.complete_text',
-                   return_value='```json\n{"keywords":["工业水泵","太阳能电池","青山设备"]}\n```'):
-            data = self.client.post(url).json()['data']
+        with patch('apps.pipeline.keywords.complete_text', return_value=(
+            '```json\n{"keywords":[{"keyword":"仓储管理系统","evidence":"按仓位管理出入库、拣货和库存"},'
+            '{"keyword":"太阳能电池","evidence":"自产太阳能电池"},'
+            '{"keyword":"青山设备","evidence":"按仓位管理出入库"}]}\n```'
+        )):
+            response = self.client.post(url)
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()['data']
         self.assertEqual(data['method'], 'model')
-        self.assertEqual([item['keyword'] for item in data['items']], ['工业水泵'])
-        with patch('apps.pipeline.keywords.complete_text', side_effect=RuntimeError('unavailable')):
-            data = self.client.post(url).json()['data']
-        self.assertEqual(data['method'], 'local')
-        self.assertEqual([item['keyword'] for item in data['items']], ['工业水泵'])
+        self.assertEqual([item['keyword'] for item in data['items']], ['仓储管理系统'])
+
+    def test_keyword_extraction_never_uses_local_candidates(self):
+        knowledge = BizRecord.objects.create(owner=self.user, module='user_huaxiang', title='提取',
+                                             data={'product': '工业水泵、变频控制柜'})
+        url = f'/api/pipeline/knowledge/{knowledge.pk}/keywords'
+        with override_settings(AI_MODE='demo'), patch('apps.pipeline.keywords.complete_text') as complete:
+            response = self.client.post(url)
+            self.assertEqual(response.status_code, 503, response.content)
+            self.assertEqual(response.json()['error']['code'], 'ai_not_configured')
+            complete.assert_not_called()
+        with override_settings(AI_MODE='proxy'):
+            upstream = RuntimeError('provider error with sensitive details')
+            upstream.__cause__ = HTTPError('https://api.example.com', 401, 'Unauthorized', None, None)
+            with patch('apps.pipeline.keywords.complete_text', side_effect=upstream):
+                response = self.client.post(url)
+            self.assertEqual(response.status_code, 502, response.content)
+            self.assertIn('HTTP 401', response.json()['error']['message'])
+            self.assertNotIn('sensitive details', response.json()['error']['message'])
+            with patch('apps.pipeline.keywords.complete_text', return_value='invalid output'):
+                response = self.client.post(url)
+            self.assertEqual(response.json()['error']['code'], 'ai_invalid_response')
+            with patch('apps.pipeline.keywords.complete_text', return_value='{"keywords":[]}'):
+                response = self.client.post(url)
+            self.assertEqual(response.json()['data'], {'items': [], 'method': 'model'})
 
     @override_settings(AI_MODE='stub')
     def test_keyword_extraction_requires_ownership_and_valid_selection(self):
         knowledge = BizRecord.objects.create(owner=self.user, module='user_huaxiang', title='私有',
-                                             data={'summary': '公司成立于 2021 年。'})
+                                             data={'company_name': '青山设备'})
         url = f'/api/pipeline/knowledge/{knowledge.pk}/keywords'
-        self.assertEqual(self.client.post(url).json()['data']['items'], [])
+        response = self.client.post(url)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error']['code'], 'empty_knowledge')
         self.assertEqual(self.client.put(url, {'keywords': []}, content_type='application/json').status_code, 400)
         self.client.force_login(get_user_model().objects.create_user('external-keywords'))
         self.assertEqual(self.client.post(url).status_code, 404)
