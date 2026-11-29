@@ -26,9 +26,14 @@ console.log('Static build ready: dist; login, backend and configurable AI servic
 const backendMapPath = resolve(source, 'backend-routes.json');
 try {
   const backendMap = JSON.parse(await readFile(backendMapPath, 'utf8'));
-  function withGeoApi(html) {
-    if (html.includes('/geo-api.js')) return html;
-    return html.replace('<script src="/ai-config.js"></script>', '<script src="/geo-api.js"></script><script src="/ai-config.js"></script>');
+  function prepareBackendPage(html) {
+    if (!html.includes('/geo-api.js')) {
+      html = html.replace('<script src="/ai-config.js"></script>', '<script src="/geo-api.js"></script><script src="/ai-config.js"></script>');
+    }
+    if (html.includes('id="table"')) {
+      html = html.replaceAll('"/admin-runtime.js"', '"/admin-runtime.js?v=table-order"');
+    }
+    return html;
   }
   await cp(resolve(source, 'site-assets'), resolve(output, 'site-assets'), { recursive: true });
   for (const file of ['admin-runtime.js','admin-runtime.css','geo-workflow.js','backend-routes.json','backend-page-manifest.json','backend-interactions.json']) await cp(resolve(source,file),resolve(output,file));
@@ -38,9 +43,9 @@ try {
   await mkdir(outputPages, { recursive: true });
   for (const name of await readdir(sourcePages)) {
     const html = await readFile(resolve(sourcePages, name), 'utf8');
-    await writeFile(resolve(outputPages, name), withGeoApi(html));
+    await writeFile(resolve(outputPages, name), prepareBackendPage(html));
   }
-  const shell = withGeoApi(await readFile(resolve(source, 'shell.html'), 'utf8'));
+  const shell = prepareBackendPage(await readFile(resolve(source, 'shell.html'), 'utf8'));
   for (const route of ['user/index/index','user','demo']) {
     await mkdir(resolve(output,route),{recursive:true});
     await writeFile(resolve(output,route,'index.html'),shell);
@@ -49,7 +54,7 @@ try {
     const dest = resolve(output, route.replace(/^\//,''), 'index.html');
     if(!dest.startsWith(output)) throw new Error('Invalid backend route');
     await mkdir(dirname(dest),{recursive:true});
-    const html = withGeoApi(await readFile(resolve(source, file.replace(/^\//,'')), 'utf8'));
+    const html = prepareBackendPage(await readFile(resolve(source, file.replace(/^\//,'')), 'utf8'));
     await writeFile(dest, html);
   }
   console.log('Backend pages built: '+Object.keys(backendMap).length);

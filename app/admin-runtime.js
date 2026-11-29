@@ -7,6 +7,7 @@
   var routes = {};
   var stateKey = 'geo-local-page:' + pageKey;
   var table = document.querySelector('.fixed-table-body table') || document.querySelector('#table');
+  var ordinalColumn = Array.from(table?.tHead?.rows[0]?.cells || []).findIndex(isOrdinalHeader);
   var activeModal = null;
   var originalRows = table && table.tBodies[0] ? table.tBodies[0].innerHTML : '';
   var page = 1, pageSize = 10, filtered = null;
@@ -19,6 +20,7 @@
   if(window.jQuery){window.jQuery(document).off('.bs.dropdown.data-api').off('.bs.tab.data-api');}
   function one(selector, root) { return (root || document).querySelector(selector); }
   function all(selector, root) { return Array.from((root || document).querySelectorAll(selector)); }
+  function isOrdinalHeader(header) { return !header.dataset.field && header.textContent.trim() === '序号'; }
   function escapeHTML(text) { return String(text == null ? '' : text).replace(/[&<>"']/g, function(c) {return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
   function layer() { return window.layer || (window.layui && window.layui.layer); }
   function message(text) {
@@ -567,7 +569,11 @@
       button.innerHTML = previous;
     });
   }
-  function rows(){return table&&table.tBodies[0]?all('tr:not(.no-records-found)',table.tBodies[0]):[];}
+  function rows(){
+    return Array.from(table?.tBodies[0]?.rows || []).filter(function(row){
+      return !row.classList.contains('no-records-found');
+    });
+  }
   function toggleCardView(){
     if(!table)return;var entering=table.dataset.cardView!=='true',headers=all('thead th',table);
     rows().forEach(function(row){if(entering){row._geoCells=Array.from(row.cells);var td=document.createElement('td');td.colSpan=headers.length;var cards=document.createElement('div');cards.className='card-views';row._geoCells.forEach(function(cell,index){var card=document.createElement('div');card.className='card-view';if(!one('input',headers[index])){var title=document.createElement('span');title.className='title';title.style.cssText=headers[index]?.style.cssText||'';title.textContent=headers[index]?.textContent||'';card.appendChild(title);}var value=document.createElement('span');value.className='value';while(cell.firstChild)value.appendChild(cell.firstChild);card.appendChild(value);cards.appendChild(card);});row.replaceChildren(td);td.appendChild(cards);}else if(row._geoCells){all('.card-view .value',row).forEach(function(value,index){while(value.firstChild)row._geoCells[index].appendChild(value.firstChild);});row.replaceChildren.apply(row,row._geoCells);delete row._geoCells;}});
@@ -575,13 +581,54 @@
   }
   function saveRows(){if(table)try{if(table.dataset.cardView==='true')toggleCardView();localStorage.setItem(stateKey,table.tBodies[0].innerHTML);}catch(e){message('本地存储不可用，修改仅在本页保留');}}
   function refreshRows(){
-    if(!table)return;var list=rows();var visible=filtered?list.filter(function(row){return filtered(row);}):list;
-    var max=Math.max(1,Math.ceil(visible.length/pageSize));page=Math.min(max,Math.max(1,page));
+    if (!table?.tBodies[0]) return;
+    var list = rows();
+    var visible = filtered ? list.filter(filtered) : list;
+    var max = Math.max(1, Math.ceil(visible.length / pageSize));
+    page = Math.min(max, Math.max(1, page));
+    if (ordinalColumn >= 0) {
+      visible.forEach(function(row, index) {
+        var cell = row._geoCells ? all('.card-view .value', row)[ordinalColumn] : row.cells[ordinalColumn];
+        if (cell) cell.textContent = String(index + 1);
+      });
+    }
     list.forEach(function(row){row.style.display='none';});visible.slice((page-1)*pageSize,page*pageSize).forEach(function(row){row.style.display='';});
     var empty=one('tr.no-records-found',table);if(!empty){empty=document.createElement('tr');empty.className='no-records-found';empty.innerHTML='<td colspan="'+Math.max(1,table.tHead?.rows[0]?.cells.length||1)+'">没有找到匹配的记录</td>';table.tBodies[0].appendChild(empty);}empty.style.display=visible.length?'none':'';
-    var info=one('.pagination-info');if(info)info.textContent='显示第 '+(visible.length?((page-1)*pageSize+1):0)+' 到第 '+Math.min(page*pageSize,visible.length)+' 条记录，总共 '+visible.length+' 条记录';
-    var pagination=one('.fixed-table-pagination');if(pagination)pagination.style.display=visible.length?'':'none';
-    all('li.page-number').forEach(function(li){li.classList.toggle('active',+li.textContent===page);});
+    refreshPagination(visible.length,max);
+  }
+  function refreshPagination(total, max) {
+    var footer = one('.fixed-table-pagination');
+    if (!footer && max > 1) {
+      table.insertAdjacentHTML('afterend',
+        '<div class="fixed-table-pagination clearfix"><div class="pull-left pagination-detail"><span class="pagination-info"></span></div>'
+        +'<div class="pull-right pagination"><ul class="pagination"><li class="page-pre"><a href="#">上一页</a></li>'
+        +'<li class="page-next"><a href="#">下一页</a></li></ul></div></div>');
+      footer = table.nextElementSibling;
+    }
+    if (!footer) return;
+    footer.style.display = total ? '' : 'none';
+    var info = one('.pagination-info', footer);
+    if (info) info.textContent = '显示第 ' + (total ? (page - 1) * pageSize + 1 : 0)
+      + ' 到第 ' + Math.min(page * pageSize, total) + ' 条记录，总共 ' + total + ' 条记录';
+    var links = one('ul.pagination', footer);
+    var next = links && one('.page-next', links);
+    if (!next) return;
+    links.parentElement.style.display = max > 1 ? '' : 'none';
+    var numbered = all('.page-number', links);
+    if (numbered.length !== max || numbered.some(function(item, index) { return Number(item.textContent) !== index + 1; })) {
+      numbered.forEach(function(item) { item.remove(); });
+      next.insertAdjacentHTML('beforebegin', Array.from({length:max}, function(_, index) {
+        return '<li class="page-number"><a href="#">' + (index + 1) + '</a></li>';
+      }).join(''));
+      numbered = all('.page-number', links);
+    }
+    numbered.forEach(function(item, index) {
+      var active = index + 1 === page;
+      item.classList.toggle('active', active);
+      var link = one('a', item);
+      if (link && active) link.setAttribute('aria-current', 'page');
+      else if (link) link.removeAttribute('aria-current');
+    });
   }
   function filterTable(form){
     if(!table)return;
@@ -1289,6 +1336,11 @@
     }).catch(function(){});
   }
   clarifyWorkflowForms();
+  if(ordinalColumn>=0){
+    all('thead th').filter(isOrdinalHeader).forEach(function(header){
+      one('.sortable',header)?.classList.remove('sortable','both','asc','desc');
+    });
+  }
   all('button.query-button,button.pingpai_jiexi').forEach(function(button){button.type='button';});
   document.addEventListener('click',function(event){
     var link=event.target.closest('a[data-geo-nav]');
@@ -1299,7 +1351,10 @@
   bindSidebarNavigation();
   fixSidebarScroll();
   window.addEventListener('resize', fixSidebarScroll);
-  if(table&&!apiResource()){try{var saved=localStorage.getItem(stateKey);if(saved){table.tBodies[0].innerHTML=saved;refreshRows();}}catch(e){}}
+  if(table&&!apiResource()){
+    try{var saved=localStorage.getItem(stateKey);if(saved)table.tBodies[0].innerHTML=saved;}catch(e){}
+    if(saved||ordinalColumn>=0)refreshRows();
+  }
   ensureAuth().then(function(ok){
     if(!ok)return;
     if(window.GeoWorkflow)window.GeoWorkflow.init();
